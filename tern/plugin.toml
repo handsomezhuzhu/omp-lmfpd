@@ -1,0 +1,6 @@
+schema = 1
+id = "lmfpd"
+name = "lmfpd"
+version = "1.0.0"
+description = "在独立的 OMP 标签页中选择渠道并检测模型指纹。"
+window = "window.luau"
