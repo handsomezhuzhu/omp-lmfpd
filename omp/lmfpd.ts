@@ -43,14 +43,57 @@ async function choose(ctx: ExtensionContext, args: string): Promise<Model[]> {
       return model;
     });
   }
-  if (!ctx.ui.askDialog) throw new Error("请在 OMP 或 Tern 中运行，或直接指定模型 ID");
-  const answer = await ctx.ui.askDialog([{
-    id: "models", question: `${provider} · 选择一个或多个模型`, multi: true,
-    options: models.map(m => ({ label: m.id, description: m.api })),
-  }]);
-  if (answer?.kind !== "submit") return [];
-  const selected = new Set(answer.results[0].selectedOptions);
-  return models.filter(m => selected.has(m.id));
+  // Bound the native dialog height even on Tern surfaces without scrolling.
+  const pageSize = 6;
+  const selected = new Set<Model>();
+  let matches = models;
+  let page = 0;
+  let cursor = 0;
+  let query = "";
+  while (true) {
+    const start = page * pageSize;
+    const rows = matches.slice(start, start + pageSize);
+    const pages = Math.ceil(matches.length / pageSize);
+    const labels = rows.map(m => `${selected.has(m) ? "[x]" : "[ ]"} ${m.id}`);
+    const next = "下一页 →";
+    const prev = "← 上一页";
+    const search = "搜索模型 ID";
+    const clear = "清除搜索";
+    const finish = `继续检测 · 已选 ${selected.size} 个`;
+    const options = [...labels];
+    if (page + 1 < pages) options.push(next);
+    if (page > 0) options.push(prev);
+    options.push(search);
+    if (query) options.push(clear);
+    if (selected.size) options.push(finish);
+    const title = `${provider} · ${matches.length} 个模型 · ${page + 1}/${pages} 页 · 已选 ${selected.size}`;
+    const choice = await ctx.ui.select(title, options, {
+      initialIndex: cursor,
+      helpText: "回车切换勾选 · 翻页保留选择 · Esc 取消",
+    });
+    if (choice === undefined) return [];
+    if (choice === finish) return models.filter(m => selected.has(m));
+    if (choice === next || choice === prev) {
+      page += choice === next ? 1 : -1;
+      cursor = 0;
+    } else if (choice === search || choice === clear) {
+      const term = choice === clear ? "" : await ctx.ui.input("搜索模型 ID · 留空显示全部", query);
+      if (term === undefined) continue;
+      const filter = term.trim().toLowerCase();
+      const found = filter ? models.filter(m => m.id.toLowerCase().includes(filter)) : models;
+      if (!found.length) {
+        ctx.ui.notify("没有匹配的模型，已保留原列表", "warning");
+        continue;
+      }
+      query = filter;
+      matches = found;
+      page = cursor = 0;
+    } else {
+      cursor = labels.indexOf(choice);
+      const model = rows[cursor];
+      if (!selected.delete(model)) selected.add(model);
+    }
+  }
 }
 
 interface Report {
@@ -180,7 +223,9 @@ async function run(ctx: ExtensionContext, args: string) {
   }
   const modes = [`标准 · 每模型 3 个样本，共 ${models.length * 3} 次请求`, `快速 · 每模型 1 个样本，共 ${models.length} 次请求，无置信度`];
   const provider = models[0].provider;
-  const choice = await ctx.ui.select(`${provider} · ${models.map(m => m.id).join("、")} · 可能计费`, modes);
+  const names = models.slice(0, 3).map(m => m.id).join("、");
+  const summary = models.length > 3 ? `${names} 等 ${models.length} 个模型` : names;
+  const choice = await ctx.ui.select(`${provider} · ${summary} · 可能计费`, modes);
   if (!choice) return;
   const results: string[] = [];
   for (const [i, model] of models.entries()) {
